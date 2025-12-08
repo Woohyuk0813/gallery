@@ -18,4 +18,6 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .addPathPatterns("/v1/api/**")
                 .excludePathPatterns("/v1/api/account/**", "/v1/api/items/**"); // 예외
     }
+
 }
+
