@@ -1,84 +1,95 @@
 import axios from "axios";
-import {useAccountStore} from "@/stores/account";
+import { useAccountStore } from "@/stores/account";
 
-const instance = axios.create();
+// Axios 인스턴스 생성
+const instance = axios.create({
+  withCredentials: true, // Refresh Token 쿠키 자동 포함
+});
 
-// 인터셉터(응답 시)
-instance.interceptors.response.use((res) => {
-    return res;
-}, async (err) => {
+// 응답 인터셉터
+instance.interceptors.response.use(
+  (res) => res,
+  async (err) => {
+    if (!err.response) {
+      return Promise.reject(err);
+    }
+
+    const accountStore = useAccountStore();
+
     switch (err.response.status) {
-        case 400:
-            window.alert("잘못된 요청입니다.");
-            break;
+      case 400:
+        // 각 기능에서 처리
+        break;
 
-        case 401:
-            const config = err.config;
+      case 401: {
+        // 로그인 요청에서의 401은 패스(비밀번호 오류 등)
+        if (err.config.url.includes('/v1/api/account/login')) {
+          return Promise.reject(err);
+        }
 
-            if (config.retried) { // 재요청 여부
-                window.alert("권한이 없습니다.");
-                window.location.replace("/");
-                return;
-            }
+        const config = err.config;
 
-            // (쿠키에 있는) 리프레시 토큰으로 액세스 토큰 요청
-            const res = await axios.get("/v1/api/account/token");
+        // 이미 재시도한 요청이면 세션 만료 처리
+        if (config.retried) {
+          window.alert("로그인 세션이 만료되었습니다.");
+          accountStore.clearAccount();
+          window.location.replace("/login");
+          return Promise.reject(err);
+        }
 
-            // 액세스 토큰
-            const accessToken = res.data;
+        try {
+          // 리프레시 토큰으로 액세스 토큰 재발급
+          const res = await axios.get("/v1/api/account/token", { withCredentials: true });
+          const { accessToken } = res.data || {};
+          if (!accessToken) throw new Error("Token refresh failed");
 
-            // 계정 스토어
-            const accountStore = useAccountStore();
+          accountStore.setAccessToken(accessToken);
+          localStorage.setItem('accessToken', accessToken);
 
-            // 계정 스토어의 액세스 토큰 변경
-            accountStore.setAccessToken(accessToken);
+          config.headers['Authorization'] = `Bearer ${accessToken}`;
+          config.retried = true;
+          return instance(config);
+        } catch (refreshError) {
+          accountStore.clearAccount();
+          window.location.replace("/login");
+          return Promise.reject(refreshError);
+        }
+      }
 
-            // 요청 액세스 토큰 교체
-            config.headers.authorization = `Bearer ${accountStore.accessToken}`;
-
-            // 중복 재요청 방지를 위한 프로퍼티 추가
-            config.retried = true;
-
-            // 재요청
-            return instance(config);
-
-        case 500:
-            window.alert("오류가 있습니다. 관리자에게 문의해주세요.");
-            break;
+      case 500:
+        window.alert("오류가 있습니다. 관리자에게 문의해주세요.");
+        break;
     }
 
     return Promise.reject(err);
-});
+  }
+);
 
-// HTTP 요청 설정 생성
+// 인증 헤더 생성
 const generateConfig = () => {
-    // 계정 스토어
-    const accountStore = useAccountStore();
+  const accountStore = useAccountStore();
+  const token = accountStore.accessToken || localStorage.getItem('accessToken');
 
-    if (accountStore.accessToken) {
-        return {
-            headers: {authorization: `Bearer ${accountStore.accessToken}`}
-        };
-    }
+  if (token) {
+    return { headers: { Authorization: `Bearer ${token}` } };
+  }
 
-    return {};
+  return {};
 };
 
 export default {
-    get(url, params) {
-        const config = generateConfig();
-        config.params = params;
-        return instance.get(url, config);
-    },
-    post(url, params) {
-        return instance.post(url, params, generateConfig());
-    },
-    put(url, params) {
-        return instance.put(url, params, generateConfig());
-    },
-    delete(url) {
-        return instance.delete(url, generateConfig());
-    },
+  get(url, params) {
+    const config = generateConfig();
+    config.params = params;
+    return instance.get(url, config);
+  },
+  post(url, params) {
+    return instance.post(url, params, generateConfig());
+  },
+  put(url, params) {
+    return instance.put(url, params, generateConfig());
+  },
+  delete(url) {
+    return instance.delete(url, generateConfig());
+  },
 };
-
-

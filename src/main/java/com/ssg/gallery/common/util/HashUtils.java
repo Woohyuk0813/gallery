@@ -23,6 +23,17 @@ public class HashUtils {
         return new String(resultArr);
     }
 
+    // 해시 데이터 생성 (솔트 없이 단일 값 해싱)
+    public static String generateHash(String value) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hashBytes = md.digest(value.getBytes(StandardCharsets.UTF_8));
+            return Base64.getEncoder().encodeToString(hashBytes);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new RuntimeException("해싱 중 오류가 발생했습니다.");
+        }
+    }
+
     // 해시 데이터 생성
     public static String generateHash(String value, String salt) {
         try {

@@ -15,8 +15,9 @@ public class Block {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Integer id;
 
-    @Column(length = 250, nullable = false)
-    private String token;
+    // SHA-256 해시값 길이 64, 중복 방지
+    @Column(length = 64, nullable = false, unique = true)
+    private String tokenHash;
 
     @Column(nullable = false, updatable = false)
     @CreationTimestamp
@@ -25,7 +26,7 @@ public class Block {
     public Block() {
     }
 
-    public Block(String token) {
-        this.token = token;
+    public Block(String tokenHash) {
+        this.tokenHash = tokenHash;
     }
 }

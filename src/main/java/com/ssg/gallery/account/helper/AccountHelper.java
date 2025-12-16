@@ -11,7 +11,7 @@ public interface AccountHelper {
     void join(AccountJoinRequest joinReq);
 
     // 로그인
-    String login(AccountLoginRequest loginReq, HttpServletRequest req, HttpServletResponse res);
+    com.ssg.gallery.member.dto.MemberLogin login(AccountLoginRequest loginReq, HttpServletRequest req, HttpServletResponse res);
 
     // 회원 아이디 조회
     Integer getMemberId(HttpServletRequest req);
@@ -21,4 +21,7 @@ public interface AccountHelper {
 
     // 로그아웃
     void logout(HttpServletRequest req, HttpServletResponse res);
+
+    // Access 토큰 재발급
+    String regenerate(HttpServletRequest req);
 }

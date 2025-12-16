@@ -1,12 +1,18 @@
 <script setup>
-import {reactive} from "vue";
-import {login} from "@/services/accountService";
-import {useRouter} from "vue-router";
-import {useAccountStore} from "@/stores/account";
+import { reactive } from "vue";
+import { login } from "@/services/accountService";
+import { useRouter } from "vue-router";
+import { useAccountStore } from "@/stores/account";
+
+const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
 // 반응형 상태
 const state = reactive({
   form: {
+    loginId: "",
+    loginPw: "",
+  },
+  errors: {
     loginId: "",
     loginPw: "",
   }
@@ -15,32 +21,66 @@ const state = reactive({
 // 라우터 객체
 const router = useRouter();
 
-// 계정 스토어
 const accountStore = useAccountStore();
 
-// 로그인 데이터 제출
-const submit = async () => {
+const validateEmail = () => {
   if (!state.form.loginId?.trim()) {
-    window.alert("이메일을 입력해주세요.");
+    state.errors.loginId = "이메일을 입력해주세요.";
+    return false;
+  } else if (!EMAIL_REGEX.test(state.form.loginId)) {
+    state.errors.loginId = "유효하지 않은 이메일 형식입니다.";
+    return false;
+  }
+  state.errors.loginId = "";
+  return true;
+};
+
+const validatePassword = () => {
+  if (!state.form.loginPw?.trim()) {
+    state.errors.loginPw = "패스워드를 입력해주세요.";
+    return false;
+  }
+  state.errors.loginPw = "";
+  return true;
+};
+
+const submit = async () => {
+  const isEmailValid = validateEmail();
+  const isPwValid = validatePassword();
+
+  if (!isEmailValid) {
     document.getElementById("loginId")?.focus();
     return;
-  } else if (!state.form.loginPw?.trim()) {
-    window.alert("패스워드를 입력해주세요.");
+  }
+  if (!isPwValid) {
     document.getElementById("loginPw")?.focus();
     return;
   }
 
-  const res = await login(state.form);
+  try {
+    const res = await login(state.form);
 
-  switch (res.status) {
-    case 200:
-      accountStore.setAccessToken(res.data);
-      await router.push("/");
-      break;
+    accountStore.setChecked(true);
+    accountStore.setLoggedIn(true, res.data);
+    accountStore.setAccessToken(res.data.accessToken);
 
-    case 404:
-      window.alert("입력하신 정보와 일치하는 회원이 없습니다.")
-      break;
+    window.alert("로그인에 성공했습니다.");
+
+    await router.push({ name: 'home' });
+  } catch (err) {
+    const status = err.response?.status;
+
+    if (status === 401) {
+      const msg = "아이디 또는 비밀번호가 일치하지 않습니다.";
+      state.errors.loginId = " ";
+      state.errors.loginPw = msg;
+      state.form.loginPw = "";
+      document.getElementById("loginPw")?.focus();
+    } else if (status === 500) {
+      window.alert("서버 오류가 발생했습니다. 관리자에게 문의해주세요.");
+    } else {
+      window.alert("알 수 없는 오류가 발생했습니다.");
+    }
   }
 };
 </script>
@@ -51,12 +91,26 @@ const submit = async () => {
       <form class="py-5 d-flex flex-column gap-3" @submit.prevent="submit">
         <h1 class="h5 mb-3">로그인</h1>
         <div class="form-floating">
-          <input type="email" class="form-control" id="loginId" placeholder="이메일" v-model="state.form.loginId">
+          <input type="email"
+                 class="form-control"
+                 id="loginId"
+                 placeholder="이메일"
+                 v-model="state.form.loginId"
+                 @blur="validateEmail"
+                 :class="{'is-invalid': state.errors.loginId}">
           <label for="loginId">이메일</label>
+          <div v-if="state.errors.loginId" class="invalid-feedback">{{ state.errors.loginId }}</div>
         </div>
         <div class="form-floating">
-          <input type="password" class="form-control" id="loginPw" placeholder="패스워드" v-model="state.form.loginPw">
+          <input type="password"
+                 class="form-control"
+                 id="loginPw"
+                 placeholder="패스워드"
+                 v-model="state.form.loginPw"
+                 @blur="validatePassword"
+                 :class="{'is-invalid': state.errors.loginPw}">
           <label for="loginPw">패스워드</label>
+          <div v-if="state.errors.loginPw" class="invalid-feedback">{{ state.errors.loginPw }}</div>
         </div>
         <button type="submit" class="w-100 h6 btn py-3 btn-primary">로그인</button>
       </form>
@@ -67,5 +121,8 @@ const submit = async () => {
 <style lang="scss" scoped>
 .login > .container {
   max-width: 576px;
+}
+.login form {
+  font-family: 'Noto Serif KR', serif;
 }
 </style>

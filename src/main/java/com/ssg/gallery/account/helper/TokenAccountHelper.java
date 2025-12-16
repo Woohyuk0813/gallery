@@ -1,21 +1,26 @@
 package com.ssg.gallery.account.helper;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import com.ssg.gallery.account.dto.AccountJoinRequest;
 import com.ssg.gallery.account.dto.AccountLoginRequest;
 import com.ssg.gallery.account.etc.AccountConstants;
 import com.ssg.gallery.block.service.BlockService;
 import com.ssg.gallery.common.util.HttpUtils;
 import com.ssg.gallery.common.util.TokenUtils;
-import com.ssg.gallery.member.entity.Member;
+import com.ssg.gallery.member.dto.CustomUserDetails;
+import com.ssg.gallery.member.dto.MemberLogin;
 import com.ssg.gallery.member.service.MemberService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Primary;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
-import java.util.Map;
-
+@Slf4j
 @Service
 @Primary
 @RequiredArgsConstructor
@@ -23,96 +28,97 @@ public class TokenAccountHelper implements AccountHelper {
 
     private final MemberService memberService;
     private final BlockService blockService;
+    private final AuthenticationManager authenticationManager;
+    private final TokenUtils tokenUtils;
 
-    // 액세스 토큰 조회
     private String getAccessToken(HttpServletRequest req) {
         return HttpUtils.getBearerToken(req);
     }
 
-    // 리프레시 토큰 조회
     private String getRefreshToken(HttpServletRequest req) {
         return HttpUtils.getCookieValue(req, AccountConstants.REFRESH_TOKEN_NAME);
     }
 
-    // 회원 아이디 조회
     private Integer getMemberId(String token) {
-        if (TokenUtils.isValid(token)) {
-            Map<String, Object> tokenBody = TokenUtils.getBody(token);
-            return (Integer) tokenBody.get(AccountConstants.MEMBER_ID_NAME);
+        if (tokenUtils.validateToken(token)) {
+            var claims = tokenUtils.parseClaims(token);
+            return claims.get(AccountConstants.MEMBER_ID_NAME, Integer.class);
         }
-
         return null;
     }
 
-    // 회원가입
     @Override
     public void join(AccountJoinRequest joinReq) {
         memberService.save(joinReq.getName(), joinReq.getLoginId(), joinReq.getLoginPw());
     }
 
-    // 로그인
     @Override
-    public String login(AccountLoginRequest loginReq, HttpServletRequest req, HttpServletResponse res) {
-        Member member = memberService.find(loginReq.getLoginId(), loginReq.getLoginPw());
+    public MemberLogin login(AccountLoginRequest loginReq, HttpServletRequest req, HttpServletResponse res) {
+        UsernamePasswordAuthenticationToken authenticationToken =
+                new UsernamePasswordAuthenticationToken(loginReq.getLoginId(), loginReq.getLoginPw());
 
-        // 회원 데이터가 없으면
-        if (member == null) {
-            return null;
-        }
+        Authentication authentication = authenticationManager.authenticate(authenticationToken);
 
-        // 회원 아이디
-        Integer memberId = member.getId();
+        String accessToken = tokenUtils.generateToken(authentication, AccountConstants.ACCESS_TOKEN_EXP_MINUTES, "access");
+        String refreshToken = tokenUtils.generateToken(authentication, AccountConstants.REFRESH_TOKEN_EXP_MINUTES, "refresh");
 
-        // 액세스 토큰 발급
-        String accessToken = TokenUtils.generate(AccountConstants.ACCESS_TOKEN_NAME, AccountConstants.MEMBER_ID_NAME, memberId, AccountConstants.ACCESS_TOKEN_EXP_MINUTES);
+        HttpUtils.setCookie(res, AccountConstants.REFRESH_TOKEN_NAME, refreshToken, AccountConstants.REFRESH_TOKEN_EXP_MINUTES * 60);
 
-        // 리프레시 토큰 발급
-        String refreshToken = TokenUtils.generate(AccountConstants.REFRESH_TOKEN_NAME, AccountConstants.MEMBER_ID_NAME, memberId, AccountConstants.REFRESH_TOKEN_EXP_MINUTES);
+        CustomUserDetails userDetails = (CustomUserDetails) authentication.getPrincipal();
 
-        // 리프레시 토큰 쿠키 저장(유효 시간을 0으로 입력해 웹 브라우저 종료 시 삭제)
-        HttpUtils.setCookie(res, AccountConstants.REFRESH_TOKEN_NAME, refreshToken, 0);
-
-        return accessToken;
+        return MemberLogin.builder()
+                .id(userDetails.getMember().getId())
+                .name(userDetails.getMember().getName())
+                .loginId(userDetails.getMember().getLoginId())
+                .role(userDetails.getMember().getRole())
+                .accessToken(accessToken)
+                .build();
     }
 
-    // 회원 아이디 조회
     @Override
     public Integer getMemberId(HttpServletRequest req) {
-        // 액세스 토큰으로 회원 아이디 조회
         return this.getMemberId(getAccessToken(req));
     }
 
-    // 로그인 여부 확인
     @Override
     public boolean isLoggedIn(HttpServletRequest req) {
-        // 액세스 토큰이 유효하다면
-        if (TokenUtils.isValid((getAccessToken(req)))) {
-            return true;
-        }
-
-        // 리프레시 토큰 조회
-        String refreshToken = getRefreshToken(req);
-
-        // 리프레시 토큰의 유효성 확인
-        return TokenUtils.isValid(refreshToken) && !blockService.has(refreshToken);
+        String accessToken = getAccessToken(req);
+        return accessToken != null && tokenUtils.validateToken(accessToken);
     }
 
-    // 로그아웃
     @Override
     public void logout(HttpServletRequest req, HttpServletResponse res) {
-        // 리프레시 토큰 조회
         String refreshToken = getRefreshToken(req);
 
-        // 리프레시 토큰이 있다면
         if (refreshToken != null) {
-            // 쿠키에서 삭제
             HttpUtils.removeCookie(res, AccountConstants.REFRESH_TOKEN_NAME);
 
-            // 토큰 차단 데이터에 해당 토큰이 없다면
-            if (!blockService.has(refreshToken)) {
-                // 차단 토큰으로 추가
+            if (tokenUtils.validateToken(refreshToken) && !blockService.has(refreshToken)) {
                 blockService.add(refreshToken);
             }
         }
+    }
+
+    @Override
+    public String regenerate(HttpServletRequest req) {
+        String refreshToken = getRefreshToken(req);
+
+        if (StringUtils.hasLength(refreshToken)
+                && tokenUtils.validateToken(refreshToken)
+                && !blockService.has(refreshToken)) {
+
+            var claims = tokenUtils.parseClaims(refreshToken);
+            String type = claims.get("type", String.class);
+
+            if (!"refresh".equals(type)) {
+                log.warn("잘못된 토큰 타입으로 재발급 시도: {}", type);
+                return null;
+            }
+
+            Authentication authentication = tokenUtils.getAuthentication(refreshToken);
+            return tokenUtils.generateToken(authentication, AccountConstants.ACCESS_TOKEN_EXP_MINUTES, "access");
+        }
+
+        return null;
     }
 }

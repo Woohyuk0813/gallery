@@ -1,70 +1,113 @@
 package com.ssg.gallery.common.util;
 
+import com.ssg.gallery.member.dto.CustomUserDetails;
+import com.ssg.gallery.member.entity.Member;
 import io.jsonwebtoken.*;
-import org.springframework.util.StringUtils;
-
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
+import io.jsonwebtoken.io.Decoders;
+import io.jsonwebtoken.security.Keys;
 import java.security.Key;
+import java.util.Arrays;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
+import java.util.stream.Collectors;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.stereotype.Component;
 
+@Slf4j
+@Component
 public class TokenUtils {
 
-    private static final Key signKey;
+    private final Key key;
 
-    static {
-        // 외부에 노출되면 안 되는 중요한 보안 키(32바이트 이상)
-        String secretKey = "SECURITY_KEY_2023042319572107_!!";
-        byte[] secretKeyBytes = secretKey.getBytes(StandardCharsets.UTF_8);
-        signKey = new SecretKeySpec(secretKeyBytes, SignatureAlgorithm.HS256.getJcaName());
+    public TokenUtils(@Value("${jwt.secret}") String secretKey) {
+        try {
+            byte[] keyBytes = Decoders.BASE64.decode(secretKey);
+            this.key = Keys.hmacShaKeyFor(keyBytes);
+        } catch (Exception e) {
+            throw new RuntimeException("JWT 비밀키 설정을 확인하세요.", e);
+        }
     }
 
-    // 토큰 발급
-    public static String generate(String subject, String name, Object value, int expMinutes) {
-        // 만료 시간 설정
-        Date expTime = new Date();
+    // Authentication 기반 토큰 생성
+    public String generateToken(Authentication authentication, int expireMinutes, String tokenType) {
+        String authorities = authentication.getAuthorities().stream()
+                .map(a -> a.getAuthority())
+                .collect(Collectors.joining(","));
 
-        // 분(minute)을 밀리초(millisecond)로 변환해 입력
-        expTime.setTime(expTime.getTime() + 1000L * 60 * expMinutes);
+        long now = (new Date()).getTime();
+        Date validity = new Date(now + (1000L * 60 * expireMinutes));
 
-        // 기본 정보 입력
-        HashMap<String, Object> headerMap = new HashMap<>();
-        headerMap.put("typ", "JWT");
-        headerMap.put("alg", "HS256");
+        Integer memberId = null;
+        String role = null;
+        String subject = authentication.getName();
 
-        // 클레임 입력
-        HashMap<String, Object> claims = new HashMap<>();
-        claims.put(name, value);
-
-        // 토큰 발급
-        JwtBuilder builder = Jwts.builder()
-                .setHeader(headerMap)
-                .setSubject(subject)
-                .setExpiration(expTime)
-                .addClaims(claims)
-                .signWith(signKey, SignatureAlgorithm.HS256);
-
-        return builder.compact();
-    }
-
-    public static boolean isValid(String token) {
-        // 토큰 값이 있다면
-        if (StringUtils.hasLength(token)) {
-            try {
-                Jwts.parserBuilder().setSigningKey(signKey).build().parseClaimsJws(token);
-                return true;
-            } catch (ExpiredJwtException e) { // 만료됨
-            } catch (JwtException e) { // 유효하지 않음
-            }
+        if (authentication.getPrincipal() instanceof CustomUserDetails customUserDetails) {
+            memberId = customUserDetails.getMember().getId();
+            role = customUserDetails.getMember().getRole();
         }
 
+        return Jwts.builder()
+                .setSubject(subject) // loginId
+                .claim("auth", authorities)
+                .claim("memberId", memberId)
+                .claim("role", role)
+                .claim("type", tokenType)
+                .setExpiration(validity)
+                .signWith(key, SignatureAlgorithm.HS256)
+                .compact();
+    }
+
+    // 토큰에서 인증 객체 복원
+    public Authentication getAuthentication(String accessToken) {
+        Claims claims = parseClaims(accessToken);
+
+        if (claims.get("auth") == null) {
+            throw new RuntimeException("권한 정보가 없는 토큰입니다.");
+        }
+
+        List<SimpleGrantedAuthority> authorities = Arrays.stream(claims.get("auth").toString().split(","))
+                .map(SimpleGrantedAuthority::new)
+                .collect(Collectors.toList());
+
+        Integer memberId = claims.get("memberId", Integer.class);
+        String role = claims.get("role", String.class);
+        String loginId = claims.getSubject();
+
+        Member member = new Member(memberId, loginId, role);
+        CustomUserDetails principal = new CustomUserDetails(member);
+
+        return new UsernamePasswordAuthenticationToken(principal, "", authorities);
+    }
+
+    // 토큰 위조/만료 여부 검사
+    public boolean validateToken(String token) {
+        try {
+            Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(token);
+            return true;
+        } catch (ExpiredJwtException e) {
+            log.error("토큰이 만료되었습니다: {}", e.getMessage());
+        } catch (UnsupportedJwtException e) {
+            log.error("지원하지 않는 JWT 형식입니다: {}", e.getMessage());
+        } catch (MalformedJwtException e) {
+            log.error("JWT 구조가 잘못되었습니다: {}", e.getMessage());
+        } catch (SignatureException e) {
+            log.error("JWT 서명이 유효하지 않습니다: {}", e.getMessage());
+        } catch (IllegalArgumentException e) {
+            log.error("JWT 토큰이 비어있습니다: {}", e.getMessage());
+        }
         return false;
     }
 
-    // 토큰 값 추출
-    public static Map<String, Object> getBody(String token) {
-        return Jwts.parserBuilder().setSigningKey(signKey).build().parseClaimsJws(token).getBody();
+    // 토큰 payload 반환 (만료된 토큰도 Claims 반환)
+    public Claims parseClaims(String accessToken) {
+        try {
+            return Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(accessToken).getBody();
+        } catch (ExpiredJwtException e) {
+            return e.getClaims();
+        }
     }
 }

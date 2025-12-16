@@ -6,9 +6,11 @@ import com.ssg.gallery.account.dto.AccountJoinRequest;
 import com.ssg.gallery.account.dto.AccountLoginRequest;
 import com.ssg.gallery.account.etc.AccountConstants;
 import com.ssg.gallery.common.util.HttpUtils;
+import com.ssg.gallery.member.dto.MemberLogin;
 import com.ssg.gallery.member.entity.Member;
 import com.ssg.gallery.member.service.MemberService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -16,6 +18,7 @@ import org.springframework.stereotype.Component;
 public class SessionAccountHelper implements AccountHelper {
 
     private final MemberService memberService;
+    private final PasswordEncoder passwordEncoder;
 
     // 회원가입
     @Override
@@ -25,16 +28,23 @@ public class SessionAccountHelper implements AccountHelper {
 
     // 로그인
     @Override
-    public String login(AccountLoginRequest loginReq, HttpServletRequest req, HttpServletResponse res) {
-        Member member = memberService.find(loginReq.getLoginId(), loginReq.getLoginPw());
+    public MemberLogin login(AccountLoginRequest loginReq, HttpServletRequest req, HttpServletResponse res) {
+        Member member = memberService.findByLoginId(loginReq.getLoginId())
+                .orElse(null);
 
-        // 회원 데이터가 없으면
-        if (member == null) {
+        // 회원 데이터가 없거나 비밀번호가 일치하지 않으면
+        if (member == null || !passwordEncoder.matches(loginReq.getLoginPw(), member.getLoginPw())) {
             return null;
         }
 
         HttpUtils.setSession(req, AccountConstants.MEMBER_ID_NAME, member.getId());
-        return member.getLoginId();
+        return MemberLogin.builder()
+                .id(member.getId())
+                .name(member.getName())
+                .loginId(member.getLoginId())
+                .role(member.getRole())
+                .accessToken(null)
+                .build();
     }
 
     // 회원 아이디 조회
@@ -59,5 +69,10 @@ public class SessionAccountHelper implements AccountHelper {
     @Override
     public void logout(HttpServletRequest req, HttpServletResponse res) {
         HttpUtils.removeSession(req, AccountConstants.MEMBER_ID_NAME);
+    }
+
+    @Override
+    public String regenerate(HttpServletRequest request) {
+        return "";
     }
 }
